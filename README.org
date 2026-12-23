@@ -15,37 +15,27 @@
 
 ** Keybindings
 
-- =W=, =B=, =E=, =miW=, =maW= :: WORD text objects that ignore parentheses.
-
 - =d= / =D= ::
   Refuses to *cut* / *delete* if doing so would leave unbalanced parentheses.
 
 *** Structural editing of S-expressions
 
-The most noticeable feature is "AST" climbing (in quotes because Lisp code
-*is* its AST — which is yet another reason why Lisp is superior):
-
-+ =C-j= / =C-k= or =M-i= / =M-o= ::
-  Select a *nested* / *enclosing* AST node. The mnemonic or mental model:
-  - =C-j= / =C-k= — down / up
-  - =M-i= / =M-o= — inside / outside
-
-+ =C-h= / =C-l= or =M-n= / =M-p= ::
-  Select the *next* / *previous* AST node.
-
-+ =H= / =L= ::
-  Select the enclosing node in the AST and place the cursor *before* / *after* it.
-
-Try it yourself. Since I started using it, I have no idea how I ever edited
-without it — it’s one of the best and most natural ways to work with
-S-expressions.
+Hel core selects S-expressions as nodes in every Lisp mode: =M-o= / =M-i=,
+=M-n= / =M-p= and =M-b= / =M-e=. This package adds the structural edits.
 
 *** Slurping & Barfing
 
 - =<= / =>= ::
-  Place the cursor before an opening delimiter to *slurp* / *barf* the S-expression at
-  that end, or place the cursor after a closing delimiter to operate on it. It’s
-  quite intuitive — give it a try. Inspired by [[https://github.com/emacs-evil/evil-cleverparens][evil-cleverparens]].
+  Move the opening or closing delimiter under cursor backward / forward over
+  S-expressions. At an opening bracket or its quote prefix, operate on the
+  beginning of the list and keep the prefix with the bracket. At a closing
+  bracket, operate on the end. Barfing keeps at least one S-expression in
+  the list. If no S-expression can be moved across, report an error.
+  Inspired by [[https://github.com/emacs-evil/evil-cleverparens][evil-cleverparens]].
+
+Normal-state structural edits, including raising, convolution, and commenting,
+can be repeated with =.= and run for every cursor. An error at one cursor does
+not stop edits at the others.
 
 *** Other
 

@@ -4,24 +4,26 @@
 ;;
 ;; Author: Yuriy Artemyev <anuvyklack@gmail.com>
 ;; Maintainer: Yuriy Artemyev <anuvyklack@gmail.com>
-;; Version: 0.11.0
+;; Version: 2.0.0
 ;; Homepage: https://github.com/anuvyklack/hel-paredit
-;; Package-Requires: ((emacs "29.1") (hel "0.12.0") (paredit "26") (dash "2.19.1"))
+;; Package-Requires: ((emacs "29.1") (hel "2.0.0") (paredit "26") (dash "2.19.1"))
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;
 ;; This file is not part of GNU Emacs.
 ;;
 ;;; Commentary:
 ;;
-;; Hel integration with Paredit: sexp-aware motions, selections and
-;; structural editing commands bound in Hel's Normal state.
+;; Hel integration with Paredit: balanced deletion and structural editing
+;; commands bound in Hel's Normal state.
 ;;
 ;;; Code:
 
 (eval-when-compile (require 'hel-macros))
-(eval-when-compile (require 'dash))
+(require 'dash)
 (require 'hel-lib)
 (require 'hel-core)
+(require 'hel-commands)
+(require 'hel-structural-selection)
 (require 'paredit)
 
 ;;; Minor mode
@@ -34,51 +36,22 @@
 ;;;; Keybindings
 
 (hel-keymap-set hel-paredit-mode-map :state 'normal
-  "W"      'hel-paredit-forward-WORD-start
-  "B"      'hel-paredit-backward-WORD-start
-  "E"      'hel-paredit-forward-WORD-end
-
-  "m W"    '("mark-inner-WORD" . hel-paredit-mark-inner-WORD)
-  "m i W"  '("mark-inner-WORD" . hel-paredit-mark-inner-WORD)
-  "m a W"  '("mark-a-WORD" . hel-paredit-mark-a-WORD)
-
   "d"      'hel-paredit-cut
   "D"      'hel-paredit-delete
-
-  "M-i"    'hel-paredit-down-sexp
-  "M-o"    'hel-paredit-up-sexp-backward
-  "M-n"    'hel-paredit-forward-sexp
-  "M-p"    'hel-paredit-backward-sexp
-
-  "H"      'hel-paredit-up-sexp-backward
-  "L"      'hel-paredit-up-sexp-forward
 
   "M-r"    'paredit-raise-sexp
   "M-?"    'hel-paredit-convolute-sexp
   "<"      'hel-paredit-<
   ">"      'hel-paredit->
-  "g c"    'paredit-comment-dwim
-  ;; "g q" 'paredit-reindent-defun
-  )
-
-(when hel-want-C-hjkl-keys
-  (hel-keymap-set hel-paredit-mode-map :state 'normal
-    "C-h"  'hel-paredit-backward-sexp
-    "C-j"  'hel-paredit-down-sexp
-    "C-k"  'hel-paredit-up-sexp-backward
-    "C-l"  'hel-paredit-forward-sexp))
+  "g c"    'paredit-comment-dwim)
 
 (hel-keymap-set hel-paredit-mode-map
-  "C-M-f"       'paredit-forward       ; `forward-sexp'
-  "C-M-b"       'paredit-backward      ; `backward-sexp'
-  "C-M-u"       'paredit-backward-up   ; `backward-up-list'
-  "C-M-d"       'paredit-forward-down  ; `down-list'
-  "C-M-p"       'paredit-backward-down ; `backward-list'
-  "C-M-n"       'paredit-forward-up    ; `forward-list'
-  "C-<right>"   'paredit-forward-slurp-sexp
-  "C-<left>"    'paredit-forward-barf-sexp
-  "C-M-<left>"  'paredit-backward-slurp-sexp
-  "C-M-<right>" 'paredit-backward-barf-sexp)
+  "<remap> <forward-sexp>"     'paredit-forward       ; `C-M-f' or `C-M-<right>'
+  "<remap> <backward-sexp>"    'paredit-backward      ; `C-M-b' or `C-M-<left>'
+  "<remap> <backward-up-list>" 'paredit-backward-up   ; `C-M-u' or `C-M-<up>'
+  "<remap> <down-list>"        'paredit-forward-down  ; `C-M-d' or `C-M-<down>'
+  "<remap> <backward-list>"    'paredit-backward-down ; `C-M-p'
+  "<remap> <forward-list>"     'paredit-forward-up)   ; `C-M-n'
 
 (hel-keymap-set hel-paredit-mode-map :state 'insert
   ";"      'paredit-semicolon
@@ -91,253 +64,52 @@
   "["      'paredit-open-square
   "]"      'paredit-close-square)
 
-;;; Common
-
-(defun hel-paredit-string-start-pos (&optional state)
-  ;; 8. character address of start of comment or string; nil if not in one
-  (nth 8 (or state (paredit-current-parse-state))))
-
-;; `hel-paredit-sexp' thing
-(put 'hel-paredit-sexp 'forward-op #'hel-paredit--forward-sexp)
-
-(defun hel-paredit--forward-sexp (&optional count)
-  "Move forward across COUNT S-expressions (sexp).
-If COUNT is negative — move backward."
-  (hel-motion-loop (dir (or count 1))
-    (cond ((paredit-in-string-p)
-           ;; `forward-sexp' may move into the next string in the buffer.
-           (goto-char (hel-paredit-string-start-pos))
-           (if (natnump dir)
-               (forward-sexp 1)))
-          ((paredit-in-char-p)
-           ;;++ Corner case: a buffer of `\|x'.  What to do?
-           (if (natnump dir)
-               (forward-char)
-             (backward-char 2)))
-          (t
-           (ignore-errors (forward-sexp dir))))))
-
-;; `hel-paredit-WORD' thing
-(put 'hel-paredit-WORD 'forward-op #'hel-paredit--forward-WORD)
-
-(defun hel-paredit--forward-WORD (&optional count)
-  (hel-motion-loop (dir (or count 1))
-    (hel-skip-chars "\r\n" dir)
-    (hel-skip-chars " \t()[]" dir)
-    (unless (hel-line-boundary-p dir)
-      (hel-skip-chars "^()[]\n\r\t\f " dir))))
-
 ;;; Commands
 
-;; W
-(hel-define-command hel-paredit-forward-WORD-start (count)
-  "Move to the COUNT-th next WORD start.
-Like `hel-forward-WORD-end' but additionally skips all parentheses
-and brackets."
-  :multiple-cursors t
-  :merge-selections hel--extend-selection
-  (interactive "p")
-  (skip-chars-forward "()[]")
-  (hel--forward-word-start 'hel-paredit-WORD count))
-
-;; B
-(hel-define-command hel-paredit-backward-WORD-start (count)
-  "Move to the COUNT-th previous WORD start.
-Like `hel-backward-WORD-end' but additionally skips all parentheses
-and brackets."
-  :multiple-cursors t
-  :merge-selections hel--extend-selection
-  (interactive "p")
-  (cl-assert (< 0 count))
-  (skip-chars-backward "\r\n")
-  (skip-chars-backward "()[]")
-  (hel-set-region (if hel--extend-selection (mark) (point))
-                  (progn
-                    (forward-thing 'hel-paredit-WORD (- count))
-                    (point))))
-
-;; E
-(hel-define-command hel-paredit-forward-WORD-end (count)
-  "Move to the COUNT-th next WORD end.
-Like `hel-forward-WORD-end' but additionally skips all parentheses
-and brackets."
-  :multiple-cursors t
-  :merge-selections hel--extend-selection
-  (interactive "p")
-  (skip-chars-forward "()[]")
-  (skip-chars-forward "\r\n")
-  (hel-set-region (if hel--extend-selection (mark) (point))
-                  (progn
-                    (forward-thing 'hel-paredit-WORD count)
-                    (point))))
-
-;; miW
-(hel-define-command hel-paredit-mark-inner-WORD (count)
-  :multiple-cursors t
-  :merge-selections t
-  (interactive "p")
-  (hel-mark-inner-thing 'hel-paredit-WORD count))
-
-;; maW
-(hel-define-command hel-paredit-mark-a-WORD ()
-  :multiple-cursors t
-  :merge-selections t
-  (interactive)
-  (hel--mark-a-word 'hel-paredit-WORD))
-
-;; M-n or C-l
-(hel-define-command hel-paredit-forward-sexp (count)
-  "Mark COUNT sexp forward."
-  :multiple-cursors t
-  :merge-selections hel--extend-selection
-  (interactive "p")
-  (unless (zerop count)
-    (let* ((sexp 'hel-paredit-sexp)
-           (dir (hel-sign count))
-           (region-dir (if (use-region-p) (hel-region-direction) dir)))
-      ;; +1 because `forward-thing' moves point first to the boundary of the
-      ;; current thing, and only than to the next thing.
-      (when (/= dir region-dir)
-        (cl-callf + count dir))
-      (forward-thing sexp count)
-      (if hel--extend-selection
-          (let* ((new-region-dir (if (use-region-p) (hel-region-direction) region-dir))
-                 (end (progn
-                        (when (and (= new-region-dir region-dir)
-                                   (/= dir region-dir))
-                          (forward-thing sexp region-dir))
-                        (point)))
-                 (beg (or (when (or (/= new-region-dir region-dir)
-                                    (= (point) (mark)))
-                            ;; If region reversed -- adjust mark position.
-                            (goto-char (mark))
-                            (-if-let ((beg . end) (bounds-of-thing-at-point sexp))
-                                (if (natnump dir) beg end)))
-                          (mark))))
-            (hel-set-region beg end))
-        ;; else
-        (-if-let ((beg . end) (bounds-of-thing-at-point sexp))
-            (hel-set-region beg end region-dir)
-          (deactivate-mark))))
-    (hel-reveal-point-when-on-top)))
-
-;; M-p or C-h
-(hel-define-command hel-paredit-backward-sexp (count)
-  "Mark COUNT sexp backward."
-  :multiple-cursors t
-  :merge-selections hel--extend-selection
-  (interactive "p")
-  (hel-paredit-forward-sexp (- count)))
-
-;; L
-(hel-define-command hel-paredit-up-sexp-forward (count)
-  :multiple-cursors t
-  :merge-selections t
-  (interactive "p")
-  (unless (memq last-command '(hel-paredit-up-sexp-forward
-                               hel-paredit-up-sexp-backward))
-    (hel-push-point))
-  (let ((sexp 'hel-paredit-sexp)
-        (dir (hel-sign count)))
-    (-if-let ((sexp-beg . sexp-end) (bounds-of-thing-at-point sexp))
-        (if (use-region-p)
-            (let ((beg (region-beginning))
-                  (end (region-end)))
-              (when (and (<= sexp-beg beg end sexp-end)
-                         (or (/= sexp-beg beg)
-                             (/= sexp-end end)))
-                (hel-set-region sexp-beg sexp-end count)
-                (cl-callf - count dir)))
-          ;; else
-          (hel-set-region sexp-beg sexp-end count)
-          (cl-callf - count dir))
-      ;; else
-      (forward-thing sexp dir)
-      (-when-let ((beg . end) (bounds-of-thing-at-point sexp))
-        (hel-set-region beg end count))
-      (cl-callf - count dir))
-    (unless (zerop count)
-      (unwind-protect
-          (hel-motion-loop (dir count)
-            (condition-case nil
-                (goto-char (paredit-next-up/down-point dir +1))
-              (scan-error (user-error "No sexp up"))))
-        (-when-let ((beg . end) (bounds-of-thing-at-point sexp))
-          (hel-set-region beg end dir))))
-    (hel-reveal-point-when-on-top)))
-
-;; M-o or C-k or H
-(hel-define-command hel-paredit-up-sexp-backward (count)
-  :multiple-cursors t
-  :merge-selections t
-  (interactive "p")
-  (hel-paredit-up-sexp-forward (- count)))
-
-;; M-i or C-j
-(hel-define-command hel-paredit-down-sexp (count)
-  :multiple-cursors t
-  :merge-selections t
-  (interactive "p")
-  (let ((region-dir (if (use-region-p)
-                        (prog1 (hel-region-direction)
-                          (hel-ensure-region-direction -1))
-                      1))
-        (sexp 'hel-paredit-sexp))
-    (ignore-errors
-      (hel-motion-loop (dir count)
-        (goto-char (paredit-next-up/down-point dir -1))
-        (-when-let ((beg . end) (or (bounds-of-thing-at-point sexp)
-                                    (progn (forward-sexp)
-                                           (bounds-of-thing-at-point sexp))))
-          (hel-set-region beg end region-dir))))))
-
 ;; d
-(hel-define-command hel-paredit-cut (count)
-  "Kill (cut) text in region. I.e. delete text and put it in the `kill-ring'.
-If no selection — delete COUNT chars before point."
+(hel-define-command hel-paredit-cut ()
+  "Kill the selection if removing it leaves balanced Lisp syntax.
+Like `hel-cut', keep a bare cursor's character out of the `kill-ring'.
+Leave the text and selection unchanged if the balance check fails."
   :multiple-cursors t
   :merge-selections t
-  (interactive "p")
-  (if (use-region-p)
-      (condition-case err
-          (paredit-kill-region (region-beginning) (region-end))
-        (error
-         (hel-echo (error-message-string err) 'error)
-         (hel-set-region (mark t) (point))))
-    ;; else
-    (paredit-backward-delete count))
-  (hel-extend-selection -1))
+  :repeat edit
+  (interactive "*")
+  (-let [(begin . end) (hel-selection-bounds)]
+    (paredit-check-region-for-delete begin end))
+  (hel-cut))
 
 ;; D
-(hel-define-command hel-paredit-delete (count)
-  "Delete text in region, without modifying the `kill-ring'.
-If no selection — delete COUNT chars after point."
+(hel-define-command hel-paredit-delete ()
+  "Delete the selection if removing it leaves balanced Lisp syntax.
+Like `hel-delete', leave the `kill-ring' unchanged and move backward
+only when deleting a bare cursor's character.
+Leave the text and selection unchanged if the balance check fails."
   :multiple-cursors t
   :merge-selections t
-  (interactive "p")
-  (if (use-region-p)
-      (condition-case err
-          (paredit-delete-region (region-beginning) (region-end))
-        (error
-         (hel-echo (error-message-string err) 'error)
-         (hel-set-region (mark t) (point))))
-    ;; else
-    (paredit-forward-delete count))
-  (hel-extend-selection -1))
+  :repeat edit
+  (interactive "*")
+  (-let [(begin . end) (hel-selection-bounds)]
+    (paredit-check-region-for-delete begin end))
+  (hel-delete))
 
 ;; M-r
 (hel-define-advice paredit-raise-sexp (:around (orig-fun &rest args))
   "Don't deactivate region."
-  (hel-save-region
+  (hel-save-selection
     (apply orig-fun args)))
+
+(put 'paredit-raise-sexp 'mulitple-cursors t)
+(put 'paredit-raise-sexp 'hel-repeat 'edit)
 
 ;; M-?
 (defalias 'hel-paredit-convolute-sexp #'paredit-convolute-sexp
   "Convolute S-expression.
 
-Save the S-expressions preceding point and delete them. Splice the S-expressions
-following point. Wrap the enclosing list in a new list prefixed by the saved
-text. With a prefix argument COUNT, move up COUNT lists before wrapping.
+Save the S-expressions preceding the cursor and delete them. Splice the
+S-expressions following the cursor. Wrap the enclosing list in a new list
+prefixed by the saved text. With a prefix argument COUNT, move up COUNT lists
+before wrapping.
 
   (let ((x 5)             (frob
         (y 3))       ->    |(let ((x 5)
@@ -347,106 +119,175 @@ text. With a prefix argument COUNT, move up COUNT lists before wrapping.
 
 \(fn &optional COUNT)")
 
+(hel-define-advice hel-paredit-convolute-sexp (:around (orig-fun &rest args))
+  "Convolute at the cursor character in Normal state."
+  (if (eq hel-state 'normal)
+      (hel-restore-selection-on-error
+        (hel-set-cursor (hel-selection-head))
+        (prog1 (apply orig-fun args)
+          (hel-set-cursor (point))))
+    (apply orig-fun args)))
+
+(put 'hel-paredit-convolute-sexp 'mulitple-cursors t)
+(put 'hel-paredit-convolute-sexp 'hel-repeat 'edit)
+
 ;; gc
 (hel-advice-add 'paredit-comment-dwim :around #'hel-keep-selection-a)
+(put 'paredit-comment-dwim 'mulitple-cursors t)
+(put 'paredit-comment-dwim 'hel-repeat 'edit)
 
-(mapc #'hel-set-multiple-cursors-command
-      '(paredit-comment-dwim     ; M-; or gc
-        paredit-raise-sexp       ; M-r
-        paredit-newline          ; RET
-        paredit-semicolon        ; ;
-        paredit-doublequote      ; "
-        paredit-meta-doublequote ; M-"
-        paredit-backslash        ; \
-        paredit-open-round       ; (
-        paredit-close-round      ; )
-        paredit-open-square      ; [
-        paredit-close-square))   ; ]
+;; Insert state commands
+(put 'paredit-newline          'mulitple-cursors t)
+(put 'paredit-semicolon        'mulitple-cursors t)
+(put 'paredit-doublequote      'mulitple-cursors t)
+(put 'paredit-meta-doublequote 'mulitple-cursors t)
+(put 'paredit-backslash        'mulitple-cursors t)
+(put 'paredit-open-round       'mulitple-cursors t)
+(put 'paredit-close-round      'mulitple-cursors t)
+(put 'paredit-open-square      'mulitple-cursors t)
+(put 'paredit-close-square     'mulitple-cursors t)
 
-;;; Slurpage & Barfage
+;;; Slurping and barfing
 
 ;; <
 (hel-define-command hel-paredit-< (count)
-  "Slurp/barf COUNT times the end of the list the point is located at."
+  "Move the list delimiter under the cursor COUNT sexps backward.
+At the opening bracket or its prefix, move the bracket and prefix together.
+At the closing bracket, move that bracket. Keep at least one sexp in the
+list when barfing. Signal a user error if no sexp can be moved across.
+A negative COUNT moves forward."
   :multiple-cursors t
-  (interactive "p")
-  (let (deactivate-mark)
-    (cond ((memql (following-char) '(?\( ?\[ ?{))
-           (hel-paredit-opening-slurp-barf (- count)))
-          ((memql (preceding-char) '(?\) ?\] ?}))
-           (hel-paredit-closing-slurp-barf (- count))))))
+  :merge-selections t
+  :repeat edit
+  (interactive "*p")
+  (let ((deactivate-mark nil))
+    (hel-paredit--slurp-barf (- count)))
+  (hel-extend-selection -1))
 
 ;; >
 (hel-define-command hel-paredit-> (count)
-  "Slurp/barf COUNT times the end of the list the point is located at."
+  "Move the list delimiter under the cursor COUNT sexps forward.
+The delimiter and prefix rules are those of `hel-paredit-<'.
+A negative COUNT moves backward."
   :multiple-cursors t
-  (interactive "p")
-  (let (deactivate-mark)
-    (cond ((memql (following-char) '(?\( ?\[ ?{))
-           (hel-paredit-opening-slurp-barf count))
-          ((memql (preceding-char) '(?\) ?\] ?}))
-           (hel-paredit-closing-slurp-barf count)))))
+  :merge-selections t
+  :repeat edit
+  (interactive "*p")
+  (let ((deactivate-mark nil))
+    (hel-paredit--slurp-barf count))
+  (hel-extend-selection -1))
 
-(defun hel-paredit-opening-slurp-barf (count)
-  "Slurp/barf beginning of the list COUNT times.
-The point must located right before the opening bracket."
-  (if (or (paredit-in-comment-p)
-          (paredit-in-string-p)
-          (paredit-in-char-p))
-      (user-error "Invalid context for slurping or barfing S-expression")
-    ;; else
-    (let ((open (char-after))
-          (pos (save-excursion
-                 (when (natnump count) (forward-char))
-                 (if (/= (hel-forward-beginning-of-thing 'hel-sexp count)
-                         count)
-                     (point-marker)))))
-      (when pos
-        (delete-char +1)
-        (goto-char pos)
-        (insert open)
-        (backward-char)
-        (set-marker pos nil)
-        (save-excursion
-          (ignore-errors (backward-up-list))
-          (lisp-indent-line)
-          (indent-sexp))))))
+(defun hel-paredit--slurp-barf (count)
+  "Move the opening or closing delimiter at point COUNT sexps forward.
+A negative COUNT moves backward. Signal a user error when point is not
+at a list boundary or no sexp can be moved across."
+  (unless (zerop count)
+    (hel-restore-selection-on-error
+      (atomic-change-group
+        (-let* ((pos (hel-selection-head))
+                (producer (hel-tree-lisp-source))
+                ;; Depth -1 stops just inside the opening bracket.
+                (opening (-when-let* ((node (hel-node-on producer (hel-char-range pos)))
+                                      ((begin . end) (hel-node-bounds producer node))
+                                      (after-open (ignore-errors (scan-lists begin 1 -1))))
+                           (when (<= after-open end)
+                             (cons begin after-open)))))
+          (cond ((and opening (hel-char-in-range-p pos opening))
+                 (hel-paredit-opening-slurp-barf opening count)
+                 (hel-set-cursor (point)))
+                ((memq (char-after pos) '(?\) ?\] ?}))
+                 (goto-char (1+ pos))
+                 (hel-paredit-closing-slurp-barf count)
+                 (hel-set-cursor (1- (point))))
+                (t
+                 (user-error "No list delimiter at point"))))))))
+
+(defun hel-paredit--slurp-position (pos count)
+  "Return a marker where COUNT sexps from POS end, or nil without a sexp there.
+A negative COUNT goes backward. With fewer than COUNT sexps, the marker
+stands after the last of them."
+  (save-excursion
+    (goto-char pos)
+    (unless (= count (hel-paredit--sexp-motion count))
+      (point-marker))))
+
+(defun hel-paredit--barf-position (pos count)
+  "Return a marker at the near edge of the sexp that follows COUNT sexps from POS.
+POS lies inside a list next to its bracket, and a negative COUNT goes
+backward. With too few sexps, the marker stands at the last of them. The
+result is nil when the list holds fewer than two sexps, because a list
+keeps at least one."
+  (save-excursion
+    (goto-char pos)
+    (let* ((dir (hel-sign count))
+           (steps (+ count dir))
+           (rest (hel-paredit--sexp-motion steps)))
+      (when (<= 2 (abs (- steps rest)))
+        (hel-paredit--sexp-motion (- dir))
+        (point-marker)))))
+
+(defun hel-paredit--sexp-motion (count)
+  "Move over COUNT sexps, backward when COUNT is negative.
+Stop at the last available sexp and return the signed number of steps
+left to make. Include prefix characters when moving backward."
+  (hel-motion-loop (dir count)
+    (when-let* ((pos (ignore-errors (scan-sexps (point) dir))))
+      (goto-char pos)
+      (when (< dir 0)
+        (backward-prefix-chars)))))
+
+(defun hel-paredit-opening-slurp-barf (range count)
+  "Move the opening bracket and prefix in RANGE across COUNT sexps.
+A positive COUNT barfs, keeping at least one sexp in the list; a negative
+COUNT slurps. Signal a user error if RANGE is in a string, comment or
+character literal, or no sexp can be moved across.
+RANGE is a (BEGIN . END) pair covering the prefix and opening bracket."
+  (-let [(begin . end) range]
+    (save-excursion
+      (goto-char begin)
+      (when (or (paredit-in-comment-p)
+                (paredit-in-string-p)
+                (paredit-in-char-p))
+        (user-error "Invalid context for slurping or barfing S-expression")))
+    (let ((opening-text (buffer-substring begin end))
+          (pos (if (< 0 count)
+                   (hel-paredit--barf-position end count)
+                 (hel-paredit--slurp-position begin count))))
+      (unless pos
+        (user-error "No S-expression to slurp or barf"))
+      (delete-region begin end)
+      (goto-char pos)
+      (insert opening-text)
+      (goto-char pos)
+      (set-marker pos nil)
+      (save-excursion
+        (ignore-errors (backward-up-list))
+        (lisp-indent-line)
+        (indent-sexp)))))
 
 (defun hel-paredit-closing-slurp-barf (count)
-  "Slurp/barf end of the list COUNT times.
-The point must located right after the closing bracket."
-  (if (or (paredit-in-comment-p)
-          (paredit-in-string-p)
-          (save-excursion (backward-char)
-                          (paredit-in-char-p)))
-      (user-error "Invalid context for slurping or barfing S-expression")
-    ;; else
-    (let ((close (char-before))
-          (pos (save-excursion
-                 (when (< count 0) (backward-char))
-                 (if (/= (hel-forward-end-of-thing 'hel-sexp count)
-                         count)
-                     (point-marker)))))
-      (when pos
-        (delete-char -1)
-        (goto-char pos)
-        (insert close)
-        (set-marker pos nil)
-        (save-excursion
-          (ignore-errors (backward-up-list))
-          (lisp-indent-line)
-          (indent-sexp))))))
-
-;;; Eldoc integration
-
-;; Add motion commands to the `eldoc-message-commands' obarray.
-(eldoc-add-command 'hel-paredit-backward-sexp       ; M-h
-                   'hel-paredit-down-sexp           ; M-l
-                   'hel-paredit-up-sexp-backward    ; M-j
-                   'hel-paredit-forward-sexp        ; M-k
-                   'hel-paredit-forward-WORD-start  ; W
-                   'hel-paredit-backward-WORD-start ; B
-                   'hel-paredit-forward-WORD-end)   ; E
+  "Move the closing bracket across COUNT sexps.
+A positive COUNT slurps; a negative COUNT barfs, keeping at least one sexp
+in the list. Signal a user error if no sexp can be moved across.
+Point must be immediately after the closing bracket."
+  (when (or (paredit-in-comment-p)
+            (paredit-in-string-p)
+            (save-excursion (backward-char) (paredit-in-char-p)))
+    (user-error "Invalid context for slurping or barfing S-expression"))
+  (let ((close (char-before))
+        (pos (if (< count 0)
+                 (hel-paredit--barf-position (1- (point)) count)
+               (hel-paredit--slurp-position (point) count))))
+    (unless pos
+      (user-error "No S-expression to slurp or barf"))
+    (delete-char -1)
+    (goto-char pos)
+    (insert close)
+    (set-marker pos nil)
+    (save-excursion
+      (ignore-errors (backward-up-list))
+      (lisp-indent-line)
+      (indent-sexp))))
 
 ;;; .
 (provide 'hel-paredit)
