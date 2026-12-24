@@ -4,7 +4,7 @@
 ;;
 ;; Author: Yuriy Artemyev <anuvyklack@gmail.com>
 ;; Maintainer: Yuriy Artemyev <anuvyklack@gmail.com>
-;; Version: 0.10.0
+;; Version: 0.11.0
 ;; Homepage: https://github.com/anuvyklack/hel-paredit
 ;; Package-Requires: ((emacs "29.1") (hel "0.12.0") (paredit "26") (dash "2.19.1"))
 ;; SPDX-License-Identifier: GPL-3.0-or-later
